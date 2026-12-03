@@ -1,0 +1,32 @@
+Source: printer-beacon
+Section: net
+Priority: optional
+Maintainer: Christopher Straut <chris@straut.net>
+Build-Depends:
+ debhelper-compat (= 13),
+ python3:any
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+
+Package: printer-beacon
+Architecture: all
+Depends:
+ ${misc:Depends},
+ avahi-daemon,
+ avahi-utils,
+ python3 (>= 3.9),
+ whiptail
+Description: dependable Bonjour discovery for a network printer
+ Some network printers withdraw their mDNS (Bonjour) advertisement after a
+ Wi-Fi interruption and do not publish the advertisement again. Such a
+ printer keeps printing over IPP, but devices and apps that find printers
+ through Bonjour, such as iPhones and iPads, can no longer find the printer.
+ .
+ printer-beacon captures a copy of the printer's own Bonjour advertisement while
+ the advertisement still works, and then has Avahi publish the copy on the
+ printer's behalf. The copy points clients straight at the printer's address,
+ so clients still print and scan directly to the printer.
+ .
+ printer-beacon was developed with the Epson EcoTank ET-8550.
+ printer-beacon is an independent project and is not affiliated with or
+ endorsed by Apple or Seiko Epson.

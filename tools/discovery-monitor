@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# discovery-monitor — record whether a printer's mDNS advertisement is
+# visible, alongside the printer's direct-IP health, once per interval.
+#
+# discovery-monitor is a development utility and is not part of the
+# printer-beacon package. Run the monitor on a host on a client network,
+# where the monitor sees what clients see. The monitor needs Linux with
+# avahi-browse (avahi-utils), ipptool (cups-ipp-utils) and curl.
+#
+# The log answers one question: when AirPrint discovery fails, is the printer
+# still up and reachable by address? Rows also capture printer up-time (to
+# spot reboots) and HTTP latency (to spot sleep or Wi-Fi power-save).
+#
+# Read-only: the monitor changes nothing on the host or the printer.
+#
+# Usage: discovery-monitor --printer ADDRESS [--interval SECONDS]
+#                           [--log-dir DIR]
+
+set -uo pipefail
+
+PROG="discovery-monitor"
+SERVICES=(_ipp._tcp _ipps._tcp _uscan._tcp)
+PRINTER=""
+INTERVAL=60
+LOG_DIR="logs"
+
+usage() {
+  cat <<EOF
+Usage: $PROG --printer ADDRESS [options]
+
+  --printer ADDRESS      printer IPv4 address (required)
+  --interval SECONDS     seconds between samples (default: $INTERVAL)
+  --log-dir DIR          where to write logs (default: $LOG_DIR)
+  -h, --help             show this help
+
+Writes DIR/monitor-YYYY-MM.csv (one row per sample) and
+DIR/transitions.log (one line whenever the advertisement state changes).
+EOF
+}
+
+while (( $# )); do
+  case "$1" in
+    --printer)     PRINTER="${2:?}"; shift ;;
+    --interval)    INTERVAL="${2:?}"; shift ;;
+    --log-dir)     LOG_DIR="${2:?}"; shift ;;
+    -h|--help)     usage; exit 0 ;;
+    *) echo "$PROG: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ -n "$PRINTER" ]] || { usage >&2; exit 2; }
+for tool in avahi-browse ipptool curl; do
+  command -v "$tool" >/dev/null || { echo "$PROG: $tool is required" >&2; exit 1; }
+done
+mkdir -p "$LOG_DIR"
+
+csv_field() { local v="${1//\"/\"\"}"; printf '"%s"' "$v"; }
+
+prev_state=""
+while true; do
+  ts="$(date -Is)"
+  csv="$LOG_DIR/monitor-$(date +%Y-%m).csv"
+  [[ -f "$csv" ]] || echo "timestamp,adv_state,ipp,ipps,uscan,adv_names,adv_hosts,http_code,http_ms,ipp_ok,printer_state,state_reasons,uptime_s" > "$csv"
+
+  # --- mDNS: resolved records for this printer's address, as this host sees them ---
+  records=""
+  for svc in "${SERVICES[@]}"; do
+    records+="$(timeout 10 avahi-browse -rtpk "$svc" 2>/dev/null \
+      | awk -F';' -v ip="$PRINTER" '$1=="=" && $3=="IPv4" && $8==ip')"$'\n'
+  done
+  flags=(); seen=0
+  for svc in "${SERVICES[@]}"; do
+    if awk -F';' -v t="$svc" '$5==t {found=1} END {exit !found}' <<<"$records"; then
+      flags+=(1); seen=$((seen + 1))
+    else
+      flags+=(0)
+    fi
+  done
+  names="$(awk -F';' 'NF>1 {print $4}' <<<"$records" | sort -u | paste -sd'|' -)"
+  hosts="$(awk -F';' 'NF>1 {print $7}' <<<"$records" | sort -u | paste -sd'|' -)"
+  if   (( seen == ${#SERVICES[@]} )); then adv="OK"
+  elif (( seen == 0 ));                 then adv="GONE"
+  else                                       adv="PARTIAL"; fi
+
+  # --- direct-IP health ---
+  read -r http_code http_t < <(curl -s -o /dev/null -w '%{http_code} %{time_total}\n' \
+                                 -m 8 "http://$PRINTER/" 2>/dev/null || echo "000 0")
+  http_ms="$(awk -v t="${http_t:-0}" 'BEGIN {printf "%d", t * 1000}')"
+
+  ipp="$(timeout 15 ipptool -tv -T 10 "ipp://$PRINTER/ipp/print" get-printer-attributes.test 2>/dev/null)"
+  if grep -q '\[PASS\]' <<<"$ipp"; then ipp_ok=1; else ipp_ok=0; fi
+  pstate="$(sed -n 's/.*printer-state (enum) = //p' <<<"$ipp" | head -1)"
+  preasons="$(sed -n 's/.*printer-state-reasons ([^)]*) = //p' <<<"$ipp" | head -1 | tr ',' '|')"
+  uptime="$(sed -n 's/.*printer-up-time (integer) = //p' <<<"$ipp" | head -1)"
+
+  printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+    "$ts" "$adv" "${flags[0]}" "${flags[1]}" "${flags[2]}" \
+    "$(csv_field "$names")" "$(csv_field "$hosts")" \
+    "$http_code" "$http_ms" "$ipp_ok" "$pstate" "$preasons" "$uptime" >> "$csv"
+
+  if [[ "$adv" != "$prev_state" ]]; then
+    printf '%s  advertisement: %s -> %s  (names=[%s] hosts=[%s] uptime=%ss ipp_ok=%s http=%s/%sms)\n' \
+      "$ts" "${prev_state:-START}" "$adv" "$names" "$hosts" "${uptime:-?}" \
+      "$ipp_ok" "$http_code" "$http_ms" >> "$LOG_DIR/transitions.log"
+    prev_state="$adv"
+  fi
+
+  sleep "$INTERVAL"
+done

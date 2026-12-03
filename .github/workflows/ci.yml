@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build and lint on Debian 13
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v7
+
+      # Build dependencies come from debian/control, so a missing
+      # Build-Depends entry fails here rather than on a user's machine.
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends dpkg-dev
+          apt-get build-dep -y --no-install-recommends ./
+
+      - name: Test
+        run: make test
+
+      # A full build (source and binary) so dpkg-source checks the
+      # version against debian/source/format.
+      - name: Build the Debian package
+        run: dpkg-buildpackage -us -uc
+
+      # lintian finds the .deb through the .changes file in the parent folder.
+      - name: Lint the Debian package
+        run: |
+          apt-get install -y --no-install-recommends lintian
+          lintian --fail-on error,warning --pedantic --info ../printer-beacon_*_amd64.changes
+
+      - name: Collect the package
+        run: |
+          mkdir -p dist
+          mv ../*.deb dist/
+
+      - name: Check the package
+        run: |
+          dpkg-deb --info dist/printer-beacon_*_all.deb
+          dpkg-deb --contents dist/printer-beacon_*_all.deb
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: printer-beacon-deb
+          path: dist/printer-beacon_*_all.deb
+          if-no-files-found: error

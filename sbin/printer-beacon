@@ -1,0 +1,695 @@
+#!/usr/bin/python3
+"""
+printer-beacon — keep a network printer discoverable over Bonjour after the
+printer stops advertising itself.
+
+printer-beacon captures a copy of the printer's own mDNS advertisement while
+the printer's Bonjour still works, waits until the administrator has turned
+off the printer's Bonjour, and then installs the copy in Avahi's
+configuration, so that Avahi publishes the copy on the printer's behalf.
+printer-beacon keeps no state of its own: the files that printer-beacon
+writes to Avahi's configuration are the only record. See printer-beacon(8).
+"""
+
+from __future__ import annotations
+
+import argparse
+import curses
+import functools
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from xml.sax.saxutils import escape
+
+VERSION = "1.0.0"
+PROG = "printer-beacon"
+
+AVAHI_DIR = "/etc/avahi"
+SERVICES_DIR = os.path.join(AVAHI_DIR, "services")
+HOSTS_FILE = os.path.join(AVAHI_DIR, "hosts")
+FILE_PREFIX = "printer-beacon-"
+BEGIN_MARK = "# BEGIN printer-beacon"
+END_MARK = "# END printer-beacon"
+HOSTS_BLOCK = re.compile(
+    rf"^{re.escape(BEGIN_MARK)}\n.*?^{re.escape(END_MARK)}(?:\n|\Z)", re.M | re.S)
+
+# Subtypes that printers commonly register. mDNS offers no way to list the
+# subtypes of a service, so the capture checks each of these by name.
+KNOWN_SUBTYPES = ("_universal", "_print", "_cups")
+
+# How many times the capture reads the network before the capture gives up
+# on a service that avahi-browse lists but does not resolve.
+CAPTURE_ATTEMPTS = 3
+
+# How long the setup waits for the printer's own advertisement to disappear
+# after the administrator turns off the printer's Bonjour, how often the
+# setup checks for the printer's own advertisement, and how many checks in a
+# row must find no advertisement before the setup installs the copy.
+WAIT_LIMIT = 15 * 60
+POLL_INTERVAL = 5
+ABSENT_CHECKS = 3
+
+
+class Error(Exception):
+    """A failure the administrator can act on; printed without a traceback."""
+
+
+@dataclass
+class Service:
+    """One service of a printer's advertisement, such as _ipp._tcp."""
+    host: str
+    port: int
+    txt: list[bytes]
+    subtypes: list[str] = field(default_factory=list)
+
+
+# A printer's advertisement: {service name: {service type: Service}}.
+Advertisement = dict[str, dict[str, Service]]
+
+
+# --------------------------------------------------------------------------
+# Reading the network with avahi-browse
+# --------------------------------------------------------------------------
+
+def decode_escapes(text: str) -> bytes:
+    """Decode avahi-browse's escaping: a backslash followed by three digits is
+    a byte in decimal, and a backslash before any other character makes that
+    character literal."""
+    out = bytearray()
+    i = 0
+    while i < len(text):
+        code = text[i + 1:i + 4]
+        if text[i] == "\\" and re.fullmatch(r"[0-9]{3}", code) and int(code) < 256:
+            out.append(int(code))
+            i += 4
+        elif text[i] == "\\" and i + 1 < len(text):
+            out.extend(text[i + 1].encode("utf-8", "surrogateescape"))
+            i += 2
+        else:
+            out.extend(text[i].encode("utf-8", "surrogateescape"))
+            i += 1
+    return bytes(out)
+
+
+def unescape_label(text: str) -> str:
+    """Decode an escaped DNS label, such as a service name."""
+    return decode_escapes(text).decode("utf-8", errors="replace")
+
+
+def parse_txt(text: str) -> list[bytes]:
+    """Split avahi-browse's TXT field ("a=1" "b=2") into raw strings.
+
+    avahi-browse prints the strings in reverse order, so the list is reversed
+    to restore the order in which the printer sent the strings.
+    """
+    items = [decode_escapes(m) for m in re.findall(r'"((?:[^"\\]|\\.)*)"', text)]
+    items.reverse()
+    return items
+
+
+def browse(*args: str, timeout: int = 60) -> list[str]:
+    """Run avahi-browse in parsable mode, ignoring advertisements that the
+    local avahi-daemon publishes, and return the output lines."""
+    cmd = ["avahi-browse", "--parsable", "--terminate", "--no-db-lookup",
+           "--ignore-local", *args]
+    try:
+        # avahi-browse can print bytes that are not UTF-8, and
+        # "surrogateescape" carries such bytes through to decode_escapes.
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                                errors="surrogateescape", timeout=timeout,
+                                check=False)
+    except FileNotFoundError:
+        raise Error("avahi-browse is not installed (Debian package: avahi-utils)") from None
+    except subprocess.TimeoutExpired:
+        raise Error(f"avahi-browse did not finish within {timeout} seconds") from None
+    if result.returncode != 0 and not result.stdout:
+        detail = result.stderr.strip() or f"exit status {result.returncode}"
+        raise Error(f"avahi-browse failed: {detail}")
+    return result.stdout.splitlines()
+
+
+def resolved(lines: Iterable[str]) -> Iterator[tuple[str, str, str, str, int, str]]:
+    """Yield (service name, type, host name, address, port, TXT field) for
+    every service that avahi-browse resolved over IPv4 in the local domain."""
+    for line in lines:
+        fields = line.split(";", 9)
+        if len(fields) == 10 and fields[0] == "=" and fields[2] == "IPv4" \
+                and fields[5] == "local" and fields[8].isdecimal():
+            yield (unescape_label(fields[3]), fields[4], fields[6], fields[7],
+                   int(fields[8]), fields[9])
+
+
+def listed(lines: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Yield (service name, type) for every service that avahi-browse found
+    over IPv4 in the local domain, whether or not avahi-browse resolved the
+    service."""
+    for line in lines:
+        fields = line.split(";")
+        if len(fields) == 6 and fields[0] == "+" and fields[2] == "IPv4" \
+                and fields[5] == "local":
+            yield unescape_label(fields[3]), fields[4]
+
+
+def visible_printers() -> dict[str, str]:
+    """Return {IPv4 address: printer name} for every IPP printer that this
+    host can see."""
+    printers: dict[str, str] = {}
+    for name, _, _, address, _, _ in resolved(browse("--resolve", "_ipp._tcp")):
+        # Avahi resolves a service to whichever address record arrives first,
+        # so the address can be an IPv6 address. A printer that resolved to an
+        # IPv6 address is left out, and appears when the setup looks again.
+        if ":" not in address:
+            printers.setdefault(address, name)
+    return printers
+
+
+def printer_advertises(names: Iterable[str]) -> bool:
+    """Return True if this host can resolve an IPP service that another host
+    publishes under one of the service names."""
+    names = set(names)
+    return any(name in names
+               for name, *_ in resolved(browse("--resolve", "_ipp._tcp")))
+
+
+def read_capture(lines: list[str], address: str) -> tuple[Advertisement, list[str]]:
+    """Pick the printer's services out of the output of
+    "avahi-browse --all --resolve".
+
+    Return the services, and the description of every service that
+    avahi-browse found under one of the printer's service names but did not
+    resolve.
+    """
+    found = list(resolved(lines))
+    # Avahi resolves a service to whichever address record arrives first, so
+    # some of the printer's services can carry an IPv6 address. The printer's
+    # host names identify every service of the printer.
+    hosts = {host for _, _, host, addr, _, _ in found if addr == address}
+    services: Advertisement = {}
+    for name, stype, host, _, port, txt in found:
+        if host in hosts:
+            group = services.setdefault(name, {})
+            if stype not in group:  # the same service may appear on several interfaces
+                group[stype] = Service(host, port, parse_txt(txt))
+    resolved_services = {(name, stype) for name, stype, *_ in found}
+    unresolved = {f"{stype} of '{name}'" for name, stype in listed(lines)
+                  if name in services and (name, stype) not in resolved_services}
+    return services, sorted(unresolved)
+
+
+def capture(address: str) -> Advertisement:
+    """Return every service that the printer at the address advertises over
+    IPv4."""
+    services: Advertisement = {}
+    unresolved: list[str] = []
+    for _ in range(CAPTURE_ATTEMPTS):
+        services, unresolved = read_capture(browse("--all", "--resolve"), address)
+        if services and not unresolved:
+            break
+    if not services:
+        raise Error(f"no advertisement from {address} is visible on this network; "
+                    "turn on Bonjour on the printer, or power-cycle the printer, "
+                    "and try again")
+    if unresolved:
+        raise Error(f"the printer at {address} advertises services that this "
+                    f"host could not resolve: {', '.join(unresolved)}; a copy "
+                    "without those services would be incomplete, so try again")
+    types = sorted({stype for group in services.values() for stype in group})
+    for stype in types:
+        for sub in KNOWN_SUBTYPES:
+            subtype = f"{sub}._sub.{stype}"
+            for name, _ in listed(browse(subtype)):
+                service = services.get(name, {}).get(stype)
+                if service and subtype not in service.subtypes:
+                    service.subtypes.append(subtype)
+    # Render the copy now, so that a TXT record that an Avahi service file
+    # cannot hold stops the setup here.
+    for name, group in services.items():
+        render_group(name, group, address)
+    return services
+
+
+def describe(name: str, types: dict[str, list[str]]) -> str:
+    """Describe one service name on one line: every service type, followed by
+    the subtypes registered for that service type."""
+    parts = [stype + "".join(f" +{subtype.split('._sub.')[0]}" for subtype in subtypes)
+             for stype, subtypes in sorted(types.items())]
+    return f"'{name}' [{', '.join(parts)}]"
+
+
+# --------------------------------------------------------------------------
+# Avahi's configuration
+# --------------------------------------------------------------------------
+
+def is_plain_text(data: bytes) -> bool:
+    """Return True if the bytes are UTF-8 text that an XML file holds
+    unchanged."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return all(ch >= " " and ch not in "\x7f\ufffe\uffff" for ch in text)
+
+
+def render_txt(item: bytes) -> str:
+    """Render one TXT string as a txt-record element. A value that is not
+    plain text is written in hexadecimal, which Avahi decodes to the same
+    bytes."""
+    if is_plain_text(item):
+        return f"<txt-record>{escape(item.decode('utf-8'))}</txt-record>"
+    key, equals, value = item.partition(b"=")
+    if equals and is_plain_text(key):
+        return ('<txt-record value-format="binary-hex">'
+                f"{escape(key.decode('utf-8'))}={value.hex()}</txt-record>")
+    raise Error("the printer advertises a TXT record whose key is not plain "
+                f"text, which an Avahi service file cannot hold: {item!r}")
+
+
+def render_group(name: str, group: dict[str, Service], address: str) -> str:
+    """Render one service name's services as an Avahi service-group file."""
+    lines = [
+        '<?xml version="1.0" standalone="no"?>',
+        '<!DOCTYPE service-group SYSTEM "avahi-service.dtd">',
+        f"<!-- Captured by {PROG} {VERSION} from {escape(address)}. -->",
+        "<service-group>",
+        f'  <name replace-wildcards="no">{escape(name)}</name>',
+    ]
+    # Sort the services by type: avahi-browse lists services in the order in
+    # which the services arrive, and a stable order keeps captures comparable.
+    for stype, service in sorted(group.items()):
+        lines.append("  <service>")
+        lines.append(f"    <type>{escape(stype)}</type>")
+        for subtype in service.subtypes:
+            lines.append(f"    <subtype>{escape(subtype)}</subtype>")
+        lines.append(f"    <host-name>{escape(service.host)}</host-name>")
+        lines.append(f"    <port>{service.port}</port>")
+        for item in service.txt:
+            lines.append(f"    {render_txt(item)}")
+        lines.append("  </service>")
+    lines.append("</service-group>")
+    return "\n".join(lines) + "\n"
+
+
+def file_slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "printer"
+
+
+def installed_files() -> list[str]:
+    """Return the service files that printer-beacon installed in Avahi's
+    configuration. printer-beacon names every such file with FILE_PREFIX."""
+    return sorted(glob.glob(os.path.join(SERVICES_DIR, FILE_PREFIX + "*.service")))
+
+
+def describe_file(path: str) -> str:
+    """Describe an installed service file on one line."""
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (ElementTree.ParseError, OSError):
+        return f"{path} (unreadable)"
+    types = {service.findtext("type", "?"):
+             [subtype.text or "" for subtype in service.findall("subtype")]
+             for service in root.findall("service")}
+    return describe(root.findtext("name", "?"), types)
+
+
+def read_hosts_file() -> str:
+    try:
+        with open(HOSTS_FILE, encoding="utf-8") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ""
+
+
+def read_hosts_block() -> str:
+    """Return printer-beacon's marked block in Avahi's hosts file, or an empty
+    string."""
+    match = HOSTS_BLOCK.search(read_hosts_file())
+    return match.group(0) if match else ""
+
+
+def write_hosts_block(block: str) -> None:
+    """Replace printer-beacon's marked block in Avahi's hosts file; an empty
+    block removes the marked block. Other lines are never touched."""
+    text = HOSTS_BLOCK.sub("", read_hosts_file())
+    if text and not text.endswith("\n"):
+        text += "\n"
+    # Stage the new hosts file, then rename the staged file into place, so
+    # that the hosts file is never left half written.
+    staged = HOSTS_FILE + ".tmp"
+    with open(staged, "w", encoding="utf-8") as fh:
+        fh.write(text + block)
+    if os.path.exists(HOSTS_FILE):
+        shutil.copymode(HOSTS_FILE, staged)
+    else:
+        os.chmod(staged, 0o644)
+    os.replace(staged, HOSTS_FILE)
+
+
+def installed_address() -> str:
+    """Return the printer address in printer-beacon's hosts block, or an
+    empty string."""
+    for line in read_hosts_block().splitlines()[1:-1]:
+        fields = line.split()
+        if len(fields) == 2:
+            return fields[0]
+    return ""
+
+
+def avahi_is_running() -> bool:
+    return subprocess.run(["systemctl", "is-active", "--quiet", "avahi-daemon.service"],
+                          check=False).returncode == 0
+
+
+def reload_avahi() -> None:
+    """Have avahi-daemon read Avahi's configuration again. systemctl starts
+    avahi-daemon if avahi-daemon is not running."""
+    result = subprocess.run(["systemctl", "reload-or-restart", "avahi-daemon.service"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit status {result.returncode}"
+        raise Error("Avahi's configuration is updated, but avahi-daemon could "
+                    f"not be reloaded: {detail}\n\n"
+                    "See: journalctl -u avahi-daemon")
+
+
+def install(address: str, services: Advertisement) -> None:
+    """Install the copy in Avahi's configuration, replacing any copy that
+    printer-beacon installed earlier, and reload avahi-daemon."""
+    os.makedirs(SERVICES_DIR, exist_ok=True)
+    # Write the host names first, so that Avahi knows the printer's address
+    # by the time Avahi reads the service files.
+    hosts = sorted({service.host for group in services.values()
+                    for service in group.values()})
+    write_hosts_block("".join([BEGIN_MARK + "\n",
+                               *(f"{address} {host}\n" for host in hosts),
+                               END_MARK + "\n"]))
+    written = set()
+    for name, group in services.items():
+        slug = file_slug(name)
+        while os.path.join(SERVICES_DIR, f"{FILE_PREFIX}{slug}.service") in written:
+            slug += "-x"
+        target = os.path.join(SERVICES_DIR, f"{FILE_PREFIX}{slug}.service")
+        # Avahi watches the services directory, so stage the file under a name
+        # that Avahi ignores, then rename the staged file into place.
+        with open(target + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(render_group(name, group, address))
+        os.chmod(target + ".tmp", 0o644)
+        os.replace(target + ".tmp", target)
+        written.add(target)
+    for target in installed_files():
+        if target not in written:
+            os.remove(target)
+    reload_avahi()
+
+
+def remove() -> bool:
+    """Remove the copy from Avahi's configuration. Return True if Avahi's
+    configuration held a copy."""
+    changed = False
+    for target in installed_files():
+        os.remove(target)
+        changed = True
+    if read_hosts_block():
+        write_hosts_block("")
+        changed = True
+    if changed and avahi_is_running():
+        reload_avahi()
+    return changed
+
+
+# --------------------------------------------------------------------------
+# Setup in a text interface (whiptail)
+# --------------------------------------------------------------------------
+
+TITLE = "printer-beacon setup"
+LOOK_AGAIN = "Look again"
+
+
+class SetupStopped(Exception):
+    """Setup cannot continue; the message tells the administrator why."""
+
+
+def whiptail(*args: str, env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Run whiptail. whiptail draws on the terminal and writes the answer to
+    standard error, so standard error is captured."""
+    result = subprocess.run(["whiptail", "--title", TITLE, *args],
+                            stderr=subprocess.PIPE, text=True, check=False, env=env)
+    return result.returncode, result.stderr.strip()
+
+
+def msgbox(text: str, height: int = 14) -> None:
+    whiptail("--msgbox", text, str(height), "74")
+
+
+@functools.lru_cache(maxsize=None)
+def terminal_has_alternate_screen() -> bool:
+    try:
+        curses.setupterm(fd=sys.stdout.fileno())
+        return curses.tigetstr("smcup") is not None
+    except (curses.error, OSError, ValueError):
+        return False
+
+
+def infobox(text: str, height: int = 10) -> None:
+    """Show a box and return at once, leaving the box on the screen.
+
+    A terminal with an alternate screen, such as xterm, restores the earlier
+    screen contents as soon as whiptail exits, which erases the box. The
+    "ansi" terminal type has no alternate screen, so on such a terminal
+    whiptail draws the box as an "ansi" terminal.
+    """
+    env = dict(os.environ, TERM="ansi") if terminal_has_alternate_screen() else None
+    whiptail("--infobox", text, str(height), "74", env=env)
+
+
+def yesno(text: str, yes: str, no: str, height: int = 14) -> bool:
+    code, _ = whiptail("--yes-button", yes, "--no-button", no,
+                       "--yesno", text, str(height), "74")
+    return code == 0
+
+
+def menu(text: str, items: list[tuple[str, str]], default: str | None) -> str | None:
+    args = []
+    if default and any(tag == default for tag, _ in items):
+        args += ["--default-item", default]
+    args += ["--menu", text, "18", "74", str(min(len(items), 8))]
+    for tag, label in items:
+        args += [tag, label]
+    code, answer = whiptail(*args)
+    return answer if code == 0 else None
+
+
+def setup_replace_existing_copy(address: str) -> bool:
+    """Offer to replace the copy that Avahi publishes. Return False if the
+    administrator chooses to exit."""
+    if not yesno(
+            "Avahi already publishes a copy of the advertisement of the printer "
+            f"at {address or 'an unknown address'}.\n\n"
+            "Capture the printer's advertisement again? printer-beacon first "
+            "removes the current copy from Avahi's configuration, so that the "
+            "printer can advertise itself while printer-beacon captures the "
+            "advertisement.",
+            yes="Capture again", no="Exit", height=15):
+        return False
+    remove()
+    return True
+
+
+def setup_choose_printer(previous: str) -> str:
+    while True:
+        infobox("Looking for printers on this network.\n\nThis takes a few seconds.")
+        printers = visible_printers()
+        if not printers:
+            if not yesno(
+                    "This host cannot see any printer advertisement.\n\n"
+                    "Make sure that Bonjour is on in the printer's web interface, "
+                    "and that this host is on the printer's network segment. If "
+                    "the printer's Bonjour has stopped, power-cycle the printer.\n\n"
+                    "Look for printers again?",
+                    yes="Look again", no="Exit", height=15):
+                raise SetupStopped("No printer was chosen.")
+            continue
+        choice = menu("Choose the printer that printer-beacon should advertise:",
+                      sorted(printers.items())
+                      + [(LOOK_AGAIN, "The printer is missing from this list")],
+                      default=previous)
+        if choice is None:
+            raise SetupStopped("No printer was chosen.")
+        if choice != LOOK_AGAIN:
+            return choice
+        msgbox("A printer is missing from the list when the printer's Bonjour "
+               "is off or has stopped.\n\n"
+               "Turn on Bonjour in the printer's web interface. If Bonjour is "
+               "already on, power-cycle the printer.\n\n"
+               "Press OK to look for printers again.")
+
+
+def setup_capture(address: str) -> Advertisement:
+    infobox(f"Capturing the advertisement of the printer at {address}.\n\n"
+            "This can take a minute or two.")
+    services = capture(address)
+    summary = [describe(name, {stype: service.subtypes for stype, service in group.items()})
+               for name, group in services.items()]
+    msgbox("printer-beacon captured the printer's advertisement:\n\n"
+           + "\n".join(summary) + "\n\n"
+           "Next, turn off Bonjour in the printer's web interface, and leave "
+           "IPP on. Press OK, and then turn off Bonjour. Setup continues as "
+           "soon as the printer's own advertisement disappears from the "
+           "network.",
+           height=20)
+    return services
+
+
+def setup_wait_for_printer_to_go_quiet(services: Advertisement) -> None:
+    started = time.monotonic()
+    absent = 0
+    while True:
+        elapsed = int(time.monotonic() - started)
+        if elapsed > WAIT_LIMIT:
+            raise SetupStopped(
+                "The printer's own advertisement is still on the network after "
+                f"{WAIT_LIMIT // 60} minutes, so printer-beacon has not installed "
+                "the copy.\n\n"
+                "Check that turning off Bonjour in the printer's web interface "
+                "takes effect, for example that the change is saved. Then run "
+                f"the setup again:\n\n    {PROG} setup")
+        infobox("Waiting for the printer's own advertisement to disappear.\n\n"
+                "Turn off Bonjour in the printer's web interface, and leave IPP "
+                "on.\n\n"
+                f"Waiting for {elapsed // 60}:{elapsed % 60:02d}. "
+                "Press Ctrl-C to stop setup.", height=12)
+        # A single check can miss the printer's advertisement, for example
+        # when a packet is lost, so the wait ends only after several checks
+        # in a row find no advertisement.
+        absent = 0 if printer_advertises(services) else absent + 1
+        if absent >= ABSENT_CHECKS:
+            return
+        time.sleep(POLL_INTERVAL)
+
+
+def run_setup() -> None:
+    previous = installed_address()
+    if installed_files():
+        if not setup_replace_existing_copy(previous):
+            return
+        intro = ("Turn on Bonjour in the printer's web interface now. If Bonjour "
+                 "is already on but the printer is not discoverable, power-cycle "
+                 "the printer.\n\nPress OK when the printer's Bonjour is on.")
+    else:
+        intro = ("printer-beacon copies the printer's own Bonjour advertisement, "
+                 "and then has Avahi publish the copy on the printer's behalf.\n\n"
+                 "Before you continue, make sure that Bonjour is on in the "
+                 "printer's web interface. If the printer is not discoverable, "
+                 "power-cycle the printer.\n\nPress OK when the printer's Bonjour is on.")
+    msgbox(intro, height=16)
+    address = setup_choose_printer(previous)
+    services = setup_capture(address)
+    setup_wait_for_printer_to_go_quiet(services)
+    install(address, services)
+    msgbox("Avahi now publishes the copy of the printer's advertisement on the "
+           "printer's behalf.\n\n"
+           "Check from another device that the printer is discoverable, and "
+           "print a test page.\n\n"
+           "To capture the printer's advertisement again later, for example "
+           f"after replacing the printer, run '{PROG} setup' again.", height=16)
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+def cmd_setup(_args) -> int:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise Error("setup must run in a terminal")
+    if shutil.which("whiptail") is None:
+        raise Error("whiptail is not installed")
+    status, note = 0, None
+    try:
+        run_setup()
+    except (SetupStopped, Error) as exc:
+        msgbox(str(exc), height=18)
+        status = 1
+    except KeyboardInterrupt:
+        status = 130
+        if installed_files():
+            note = (f"{PROG}: setup stopped. To see what Avahi's configuration "
+                    f"holds, run '{PROG} status'.")
+        else:
+            note = (f"{PROG}: setup stopped before Avahi published a copy. "
+                    f"Run '{PROG} setup' again.")
+    finally:
+        subprocess.run(["clear"], check=False)
+    if note:
+        print(note, file=sys.stderr)
+    return status
+
+
+def cmd_remove(_args) -> int:
+    if remove():
+        print(f"{PROG}: removed the copy of the printer's advertisement from "
+              "Avahi's configuration")
+    else:
+        print(f"{PROG}: Avahi's configuration holds no copy of a printer's advertisement")
+    return 0
+
+
+def cmd_status(_args) -> int:
+    files = installed_files()
+    if not files:
+        print("Avahi's configuration holds no copy of a printer's advertisement. "
+              f"To set up {PROG}, run as root: {PROG} setup")
+        return 0
+    address = installed_address() or "an unknown address"
+    if avahi_is_running():
+        print(f"Avahi publishes a copy of the advertisement of the printer at {address}:")
+    else:
+        print("Avahi's configuration holds a copy of the advertisement of the "
+              f"printer at {address}, but avahi-daemon is not running, so "
+              "nothing publishes the copy. To start avahi-daemon, run as root: "
+              "systemctl start avahi-daemon")
+    for path in files:
+        print(f"  {describe_file(path)}")
+    return 0
+
+
+COMMANDS = {
+    "setup": (cmd_setup, "set up printer-beacon in a text interface"),
+    "remove": (cmd_remove, "remove the copy of the printer's advertisement from "
+                           "Avahi's configuration"),
+    "status": (cmd_status, "show which printer's advertisement Avahi publishes"),
+}
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Keep a network printer discoverable over Bonjour after the "
+                    "printer stops advertising itself. See printer-beacon(8).")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+    for name, (func, help_text) in COMMANDS.items():
+        sub.add_parser(name, help=help_text, description=help_text).set_defaults(func=func)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    if args.command != "status" and os.geteuid() != 0:
+        raise Error("must be run as root")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Error, OSError) as exc:
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
