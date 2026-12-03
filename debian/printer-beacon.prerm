@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# Remove the copy of the printer's advertisement from Avahi's configuration
+# when the package is removed, but not on upgrade, so that clients keep
+# seeing the printer.
+if [ "$1" = remove ]; then
+    printer-beacon remove || true
+fi
+
+exit 0

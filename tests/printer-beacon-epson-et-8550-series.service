@@ -1,0 +1,152 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Captured by printer-beacon 1.0.0 from 192.0.2.50. -->
+<service-group>
+  <name replace-wildcards="no">EPSON ET-8550 Series</name>
+  <service>
+    <type>_http._tcp</type>
+    <host-name>EPSON000000.local</host-name>
+    <port>80</port>
+  </service>
+  <service>
+    <type>_ipp._tcp</type>
+    <subtype>_universal._sub._ipp._tcp</subtype>
+    <host-name>EPSON000000.local</host-name>
+    <port>631</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>ty=EPSON ET-8550 Series</txt-record>
+    <txt-record>usb_MFG=EPSON</txt-record>
+    <txt-record>usb_MDL=ET-8550 Series</txt-record>
+    <txt-record>product=(EPSON ET-8550 Series)</txt-record>
+    <txt-record>pdl=application/octet-stream,image/pwg-raster,image/urf,image/jpeg,application/vnd.epson.escpr</txt-record>
+    <txt-record>rp=ipp/print</txt-record>
+    <txt-record>qtotal=1</txt-record>
+    <txt-record>Color=T</txt-record>
+    <txt-record>Duplex=T</txt-record>
+    <txt-record>Scan=T</txt-record>
+    <txt-record>Fax=F</txt-record>
+    <txt-record>kind=document,envelope,photo,disc</txt-record>
+    <txt-record>PaperMax=tabloid-A3</txt-record>
+    <txt-record>URF=CP1,PQ4-5,OB9,OFU0,RS360,SRGB24,W8,DM3,IS1-7-18-4-6,V1.5,MT1-3-6-7-8-10-11-12</txt-record>
+    <txt-record>mopria-certified=2.2</txt-record>
+    <txt-record>priority=30</txt-record>
+    <txt-record>adminurl=http://EPSON000000.local.:80/PRESENTATION/BONJOUR</txt-record>
+    <txt-record>note=</txt-record>
+    <txt-record>UUID=cfe92100-67c4-11d4-a45f-000000000000</txt-record>
+    <txt-record>TLS=1.2</txt-record>
+  </service>
+  <service>
+    <type>_ipps._tcp</type>
+    <subtype>_universal._sub._ipps._tcp</subtype>
+    <host-name>EPSON000000.local</host-name>
+    <port>631</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>ty=EPSON ET-8550 Series</txt-record>
+    <txt-record>usb_MFG=EPSON</txt-record>
+    <txt-record>usb_MDL=ET-8550 Series</txt-record>
+    <txt-record>product=(EPSON ET-8550 Series)</txt-record>
+    <txt-record>pdl=application/octet-stream,image/pwg-raster,image/urf,image/jpeg,application/vnd.epson.escpr</txt-record>
+    <txt-record>rp=ipp/print</txt-record>
+    <txt-record>qtotal=1</txt-record>
+    <txt-record>Color=T</txt-record>
+    <txt-record>Duplex=T</txt-record>
+    <txt-record>Scan=T</txt-record>
+    <txt-record>Fax=F</txt-record>
+    <txt-record>kind=document,envelope,photo,disc</txt-record>
+    <txt-record>PaperMax=tabloid-A3</txt-record>
+    <txt-record>URF=CP1,PQ4-5,OB9,OFU0,RS360,SRGB24,W8,DM3,IS1-7-18-4-6,V1.5,MT1-3-6-7-8-10-11-12</txt-record>
+    <txt-record>mopria-certified=2.2</txt-record>
+    <txt-record>priority=30</txt-record>
+    <txt-record>adminurl=http://EPSON000000.local.:80/PRESENTATION/BONJOUR</txt-record>
+    <txt-record>note=</txt-record>
+    <txt-record>UUID=cfe92100-67c4-11d4-a45f-000000000000</txt-record>
+    <txt-record>TLS=1.2</txt-record>
+  </service>
+  <service>
+    <type>_pdl-datastream._tcp</type>
+    <host-name>EPSON000000.local</host-name>
+    <port>9100</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>priority=40</txt-record>
+    <txt-record>ty=EPSON ET-8550 Series</txt-record>
+    <txt-record>usb_MFG=EPSON</txt-record>
+    <txt-record>usb_MDL=ET-8550 Series</txt-record>
+    <txt-record>product=(EPSON ET-8550 Series)</txt-record>
+    <txt-record>pdl=application/vnd.epson.escpr</txt-record>
+    <txt-record>qtotal=1</txt-record>
+    <txt-record>adminurl=http://EPSON000000.local.:80/PRESENTATION/BONJOUR</txt-record>
+    <txt-record>note=</txt-record>
+  </service>
+  <service>
+    <type>_printer._tcp</type>
+    <host-name>EPSON000000.local</host-name>
+    <port>515</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>priority=50</txt-record>
+    <txt-record>ty=EPSON ET-8550 Series</txt-record>
+    <txt-record>usb_MFG=EPSON</txt-record>
+    <txt-record>usb_MDL=ET-8550 Series</txt-record>
+    <txt-record>product=(EPSON ET-8550 Series)</txt-record>
+    <txt-record>pdl=application/vnd.epson.escpr</txt-record>
+    <txt-record>rp=auto</txt-record>
+    <txt-record>qtotal=1</txt-record>
+    <txt-record>adminurl=http://EPSON000000.local.:80/PRESENTATION/BONJOUR</txt-record>
+    <txt-record>note=</txt-record>
+  </service>
+  <service>
+    <type>_scanner._tcp</type>
+    <host-name>EPSON000000.local</host-name>
+    <port>1865</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>ty=EPSON ET-8550 Series</txt-record>
+    <txt-record>adminurl=http://EPSON000000.local.:80/PRESENTATION/BONJOUR</txt-record>
+    <txt-record>mfg=EPSON</txt-record>
+    <txt-record>mdl=ET-8550 Series</txt-record>
+    <txt-record>UUID=cfe92100-67c4-11d4-a45f-000000000000</txt-record>
+    <txt-record>scannerAvailable=0</txt-record>
+    <txt-record>note=</txt-record>
+  </service>
+  <service>
+    <type>_smb._tcp</type>
+    <host-name>EPSON000000.local</host-name>
+    <port>445</port>
+  </service>
+  <service>
+    <type>_uscan._tcp</type>
+    <host-name>EPSON000000.local</host-name>
+    <port>443</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>vers=2.9</txt-record>
+    <txt-record>rs=eSCL</txt-record>
+    <txt-record>ty=EPSON ET-8550 Series</txt-record>
+    <txt-record>pdl=application/pdf,image/jpeg</txt-record>
+    <txt-record>cs=color,grayscale,binary</txt-record>
+    <txt-record>is=platen</txt-record>
+    <txt-record>duplex=F</txt-record>
+    <txt-record>mopria-certified-scan=1.5</txt-record>
+    <txt-record>usb_MFG=EPSON</txt-record>
+    <txt-record>adminurl=http://EPSON000000.local.:80/PRESENTATION/BONJOUR</txt-record>
+    <txt-record>UUID=cfe92100-67c4-11d4-a45f-000000000000</txt-record>
+    <txt-record>note=</txt-record>
+    <txt-record>representation=https://EPSON000000.local.:443/PRESENTATION/AIRPRINT/PRINTER_128.PNG</txt-record>
+  </service>
+  <service>
+    <type>_uscans._tcp</type>
+    <host-name>EPSON000000.local</host-name>
+    <port>443</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>vers=2.9</txt-record>
+    <txt-record>rs=eSCL</txt-record>
+    <txt-record>ty=EPSON ET-8550 Series</txt-record>
+    <txt-record>pdl=application/pdf,image/jpeg</txt-record>
+    <txt-record>cs=color,grayscale,binary</txt-record>
+    <txt-record>is=platen</txt-record>
+    <txt-record>duplex=F</txt-record>
+    <txt-record>mopria-certified-scan=1.5</txt-record>
+    <txt-record>usb_MFG=EPSON</txt-record>
+    <txt-record>adminurl=http://EPSON000000.local.:80/PRESENTATION/BONJOUR</txt-record>
+    <txt-record>UUID=cfe92100-67c4-11d4-a45f-000000000000</txt-record>
+    <txt-record>note=</txt-record>
+    <txt-record>representation=https://EPSON000000.local.:443/PRESENTATION/AIRPRINT/PRINTER_128.PNG</txt-record>
+  </service>
+</service-group>

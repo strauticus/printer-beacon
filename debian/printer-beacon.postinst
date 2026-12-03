@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# The getting-started guide, on first install only (not on upgrades).
+if [ "$1" = configure ] && [ -z "$2" ]; then
+    cat <<'MSG'
+
+  printer-beacon is installed. To set up printer-beacon, run as root:
+    printer-beacon setup
+
+  The setup lists the printers that this host can see, captures the
+  chosen printer's advertisement, and then guides you through turning
+  off the printer's Bonjour.
+
+  For more help, read "man printer-beacon".
+
+MSG
+fi
+
+exit 0

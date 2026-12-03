@@ -1,0 +1,97 @@
+.TH PRINTER-BEACON 8 "December 2026" "printer-beacon 1.0.0" "System Administration"
+.SH NAME
+printer-beacon \- keep a network printer discoverable over Bonjour
+.SH SYNOPSIS
+.B printer-beacon setup
+.br
+.B printer-beacon remove
+.br
+.B printer-beacon status
+.SH DESCRIPTION
+Some network printers withdraw their Bonjour (mDNS) advertisement after a
+Wi-Fi interruption and do not publish the advertisement again.
+.B printer-beacon
+captures a copy of the printer's own advertisement while the printer's
+Bonjour still works, and installs the copy in the configuration of
+.BR avahi-daemon (8),
+which then publishes the copy on the printer's behalf, including at every
+boot.
+The copy points clients at the printer's address, so clients still print
+and scan directly to the printer.
+.PP
+printer-beacon runs no background process and keeps no state of its own.
+The files that printer-beacon writes to Avahi's configuration are the only
+record; see
+.BR FILES .
+.SH COMMANDS
+.TP
+.B setup
+Set up printer-beacon in a text interface, one screen at a time:
+.RS
+.IP 1. 4
+The setup asks the administrator to make sure that the printer's own
+Bonjour is on.
+.IP 2. 4
+The setup lists the printers that the host can see on the network, by
+address and name, and the administrator chooses a printer.
+If the printer is missing from the list, the administrator can have the
+setup look for printers again.
+.IP 3. 4
+The setup captures every service that the printer advertises over IPv4,
+with the service names, host names, ports and TXT records, and the subtypes
+.BR _universal ,
+.B _print
+and
+.B _cups
+where the printer registers them.
+.IP 4. 4
+The setup asks the administrator to turn off Bonjour in the printer's web
+interface, and waits until the printer's own advertisement disappears from
+the network.
+.IP 5. 4
+The setup installs the copy in Avahi's configuration and reloads
+avahi-daemon.
+.RE
+.IP
+If Avahi's configuration already holds a copy, the setup offers to capture
+the advertisement again, and removes the current copy before asking the
+administrator to turn on the printer's Bonjour.
+.IP
+If the setup stops before step 5, for example because the host cannot
+resolve one of the printer's services, or because the printer's own
+advertisement is still on the network after 15 minutes, the setup installs
+nothing.
+Run the setup again.
+.TP
+.B remove
+Remove the copy from Avahi's configuration, and reload avahi-daemon.
+Removing the package runs this command automatically.
+.TP
+.B status
+Show which printer's advertisement Avahi publishes, at which address, and
+with which services.
+If avahi-daemon is not running,
+.B status
+says so.
+.PP
+Every command except
+.B status
+must run as root.
+.SH FILES
+.TP
+.IR /etc/avahi/services/printer-beacon\- *.service
+The copy of the printer's advertisement, one file per service name.
+printer-beacon names every file that printer-beacon writes with the
+.B printer\-beacon\-
+prefix, and never touches other files in the directory.
+.TP
+.I /etc/avahi/hosts
+Maps the printer's host names to the printer's address, between
+.B # BEGIN printer-beacon
+and
+.B # END printer-beacon
+lines.
+printer-beacon never touches lines outside that block.
+.SH SEE ALSO
+.BR avahi-daemon (8),
+.BR avahi-browse (1)

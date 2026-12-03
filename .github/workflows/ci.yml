@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build and lint on Debian 13
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v7
+
+      # Build dependencies come from debian/control, so a missing
+      # Build-Depends entry fails here rather than on a user's machine.
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends dpkg-dev
+          apt-get build-dep -y --no-install-recommends ./
+
+      - name: Test
+        run: make test
+
+      # A full build (source and binary) so dpkg-source checks the
+      # version against debian/source/format.
+      - name: Build the Debian package
+        run: dpkg-buildpackage -us -uc
+
+      # lintian finds the .deb through the .changes file in the parent folder.
+      - name: Lint the Debian package
+        run: |
+          apt-get install -y --no-install-recommends lintian
+          lintian --fail-on error,warning --pedantic --info ../printer-beacon_*_amd64.changes
+
+      - name: Collect the package
+        run: |
+          mkdir -p dist
+          mv ../*.deb dist/
+
+      - name: Check the package
+        run: |
+          dpkg-deb --info dist/printer-beacon_*_all.deb
+          dpkg-deb --contents dist/printer-beacon_*_all.deb
+
+      # Every run keeps its package for a week, so a fix can be tried on a
+      # real beacon host before a release. The package file carries the
+      # version of the last release, so the artifact is named after the
+      # commit to tell a test build from the release file.
+      - name: Name the artifact
+        id: artifact
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: echo "name=printer-beacon-deb-$(echo "$SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: dist/printer-beacon_*_all.deb
+          if-no-files-found: error
+          retention-days: 7

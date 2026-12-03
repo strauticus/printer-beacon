@@ -1,0 +1,5 @@
+# Leave the output of tools/discovery-monitor out of the source package.
+# The first option keeps dpkg-source's default exclusions, which a pattern
+# on its own would replace.
+tar-ignore
+tar-ignore = "logs"
