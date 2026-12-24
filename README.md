@@ -12,6 +12,30 @@ Bonjour advertisement. You then turn off the printer's Bonjour, and Avahi,
 the standard mDNS service on Linux, publishes the copy on the printer's
 behalf.
 
+## Symptoms
+
+A printer with this problem works for a while and then disappears from
+phones, tablets and computers, although the printer is switched on and
+connected to the network:
+
+- An iPhone or iPad shows **No AirPrint Printers Found** in the print
+  dialog, or lists other printers but not this printer.
+- A Mac that found the printer through Bonjour shows the printer as
+  offline.
+- Scanning apps no longer list the printer's scanner.
+- The printer's web interface still opens at the printer's IP address, and
+  anything that was set up with that address still prints.
+- Restarting the printer brings the printer back for a while, and then the
+  printer disappears again.
+
+These devices find the printer through Bonjour, which is Apple's name for
+zero-configuration networking (Zeroconf): the printer announces its
+services on the local network with the mDNS and DNS-SD protocols. The
+symptoms appear when that announcement stops. The symptoms can also have
+other causes, such as a network that does not carry Bonjour traffic between
+subnets. [The problem](#the-problem) describes the cause that printer-beacon
+works around, and how to check whether a printer has that cause.
+
 ## The problem
 
 Some network printers stop advertising themselves after a brief Wi-Fi
@@ -88,6 +112,17 @@ meets two conditions:
 - The printer keeps IPP printing on when the printer's Bonjour is turned
   off. On the author's ET-8550, turning off Bonjour did not affect IPP
   printing. Other printers and firmware versions may behave differently.
+
+The following table lists the printers that printer-beacon has been tried
+with:
+
+| Printer | Firmware | Result |
+| --- | --- | --- |
+| Epson EcoTank ET-8550 | 05.55.OP09QA | Works |
+
+If you try printer-beacon with another printer, please
+[report the result](../../issues/new?template=printer-report.yml), whether
+or not printer-beacon worked. Reported printers are added to the table.
 
 The examples in this documentation use the ET-8550's default name,
 `EPSON ET-8550 Series`.

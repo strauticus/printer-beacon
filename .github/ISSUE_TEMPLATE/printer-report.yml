@@ -1,0 +1,57 @@
+---
+name: Printer report
+description: Report whether printer-beacon works with a printer
+title: "Printer report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reported printers are added to the table of printers in the README.
+        A report that printer-beacon did not work is as useful as a report
+        that printer-beacon worked.
+
+  - type: input
+    id: printer
+    attributes:
+      label: Printer make and model
+      placeholder: Epson EcoTank ET-8550
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Printer firmware version
+      description: >-
+        The printer's web interface or the printer's network status sheet
+        shows the firmware version.
+      placeholder: 05.55.OP09QA
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - "Works: devices find the printer and print"
+        - "Does not work: the setup stopped with an error"
+        - "Does not work: the setup finished, but devices cannot find the printer"
+        - "Does not work: devices find the printer, but print jobs fail"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: printer-beacon version
+      description: Run `printer-beacon --version` on the beacon host.
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: >-
+        Anything else worth knowing, such as whether IPP printing stayed on
+        after you turned off the printer's Bonjour. If printer-beacon did
+        not work, include the error that the setup showed and the output of
+        `printer-beacon status`. The output contains the printer's name and
+        local IP address, so remove anything that you prefer not to share.
