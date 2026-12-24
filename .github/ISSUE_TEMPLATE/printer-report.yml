@@ -5,7 +5,7 @@ title: "Printer report: "
 body:
   - type: markdown
     attributes:
-      value: |
+      value: >-
         Reported printers are added to the table of printers in the README.
         A report that printer-beacon did not work is as useful as a report
         that printer-beacon worked.
